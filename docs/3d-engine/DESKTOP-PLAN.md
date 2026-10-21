@@ -78,6 +78,12 @@ produces solid worlds.
 
 ### D1. Measure the engine (first, because everything else is judged by it)
 
+**Status: built.** `view-finder world eval` (evaluate.py), the set in
+`benchmark-harness/world_eval_set.json` (33 photos, 10 core), the
+walkthrough in the package (walkthrough.py), and
+`benchmark-harness/world_ab.py`. Not built yet: the seams signal, and a
+first full run to set the baseline.
+
 - **An evaluation set** of 20–30 photos covering every kind the engine
   claims: lake, forest, mountain, desert, beach, gorge, overlook, city
   street, country road, square, room, corridor, church, airplane cabin, car,

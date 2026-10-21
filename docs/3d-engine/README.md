@@ -228,6 +228,51 @@ All tests except two run without any model, using synthetic scenes with
 known geometry and a stand-in inpainter. The real depth-model and LaMa tests
 are skipped when those models are not installed.
 
+### Evaluation: how well the engine does, on a fixed set of photos
+
+```bash
+view-finder world eval                                  # the core set (10 photos), desktop quality
+view-finder world eval --tier full                      # all 33
+view-finder world eval --only corridor built/road       # by id or kind
+view-finder world eval --quality mobile                 # quicker: one walking spot
+```
+
+This builds every photo of `benchmark-harness/world_eval_set.json` through
+the same engine as the desktop app, and writes one HTML report to page
+through: `local-data/world-eval/runs/<date>-<quality>-<tier>/report.html`.
+
+**The set** covers every kind of scene the engine claims, plus the hard
+ones: lakes, forest, canyons, mountains, an overlook, a beach, roads, an
+old town, a square, night, ruins, a corridor, a cathedral, a room, a car
+interior, a crowd, a close-up, an animal, a sky-only shot. Each entry has a
+kind and what to watch for. The photos stay local (`images/` and
+`local-data/world-eval/`); missing ones are skipped.
+
+**For each photo** the report shows:
+
+- time per stage, and peak GPU memory (every process);
+- the scene the engine saw, and where GeoCLIP put the photo and how sure it
+  was;
+- holes: the share of each walkthrough view showing nothing built;
+- the start panorama's sharpness by height;
+- the walkthrough sheet.
+
+**Runs resume:** finished photos are kept unless you pass `--force`, so a
+full run can be split over several sessions. `--report-only` rewrites the
+report. The command refuses to start while another program holds the GPU
+(the desktop app, a server), because two copies of the generator do not fit
+in 8 GB. Close it, or pass `--allow-busy-gpu`. It warns on battery.
+
+**To judge one fix in seconds:**
+
+```bash
+python benchmark-harness/world_ab.py <world dir> --spot 1 --views 1,2,4 --out ab.png engine unguided "guided:wipe=3"
+```
+
+This repaints chosen views of one walking spot under each variant, side by
+side, from the same start image, instead of rebuilding the world.
+`--dry-run` shows the start images and depth guidance without loading SDXL.
+
 ### Stress test: "any image in, a world out"
 
 ```bash
