@@ -134,7 +134,18 @@ first full run to set the baseline.
 
 ### D3. Engine quality (local models only)
 
-Driven by D1's report. Known work:
+Driven by D1's report. **The main route is now swapping in pretrained
+models**, not tuning the current pipeline. See
+[MODEL-SURVEY.md](MODEL-SURVEY.md):
+
+- MoGe-2 for the field of view: done.
+- A one-pass 360° panorama with FLUX.2-klein-base-4B and a 360 outpaint
+  LoRA: prototyping.
+- Depth Anything 3 for joint depth across views.
+
+All MIT or Apache-2.0, all within 8 GB.
+
+Other known work:
 
 - **Generated oddities in built places:** a tree in the road, crossed
   markings. Ideas: road- and street-aware negative prompts, and checking

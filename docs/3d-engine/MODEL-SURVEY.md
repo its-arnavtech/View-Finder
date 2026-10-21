@@ -117,6 +117,35 @@ sky. The panorama followed the label, not the photo. A whole-panorama
 outpainter conditioned on the photo itself (the FLUX.2-klein add-on) is the
 candidate fix. The input photo was also only 638×480.
 
+**FLUX.2-klein-base-4B + 360 ERP outpaint LoRA**
+(`benchmark-harness/proto_flux2_pano.py`, 4-bit NF4, the text encoder run
+once and unloaded first):
+
+| Mode | Size | Time / panorama | Peak VRAM | Result |
+|---|---|---|---|---|
+| Edit, the LoRA's own mode (canvas as reference) | 2048×1024 | 5.1–5.4 min | 7.0 GB | One coherent world all round, true to the photo's kind of place: a desert canyon with buttes, an open Ontario lake with islands, an arid plain with a track. **But the photo itself is repainted**, not kept |
+| Inpaint, with the canvas as reference | 2048×1024 | – | spilled past 8 GB | Stopped after 35 min |
+| Inpaint, no reference | 1440×720 (pipeline caps ~1 MP) | 2.9–3.0 min | 4.6 GB | The photo kept exactly. The lake world fits around it; the canyon world does not (a green forest under a teal sky). A hard edge and colour shift at the photo's border |
+
+Compared with today's 11 SDXL views, edit mode removes the prompt-driven
+clichés: no giant slot-canyon walls pressed against the camera, no
+overhanging trunks, no pink sky. Indoors it is weaker. With the trigger
+words alone, the Gothic corridor became a big white hall with furniture and
+a few people, so the engine's scene description ("empty", the style) would
+go after the trigger.
+
+**Next:** keep edit mode's coherence and the photo's pixels:
+
+1. generate the world in edit mode;
+2. paste the photo back (the engine already keeps it pixel-exact);
+3. repaint only a band round its border, with inpaint mode at low strength,
+   so the two meet without a seam.
+
+**Integration needs a dependency decision.** diffusers 0.41 needs
+huggingface_hub ≥ 1.32 and transformers 5; GeoCLIP's pin keeps
+transformers 4.57. The prototype runs with its own library folder
+(`local-data/proto-libs/flux2`) on the engine's PyTorch.
+
 ## Sources
 
 - Model cards on huggingface.co for every repository named above, read
