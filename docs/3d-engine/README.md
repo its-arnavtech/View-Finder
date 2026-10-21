@@ -54,8 +54,17 @@ the places you walk to on the world's own geometry:
 python -m pip install -r viewfinder/requirements-world.txt
 ```
 ```bash
+python -m pip install --no-deps -r viewfinder/requirements-moge.txt
+```
+```bash
 view-finder world setup
 ```
+
+The second line is optional: MoGe-2 (MIT, ~1.3 GB) estimates a photo's
+field of view when its EXIF has no focal length, which is most photos from
+the web. Without it the engine assumes a 26 mm phone lens. Install it
+without dependencies: its own list brings Gradio and a CUDA extension that
+inference does not use.
 
 The core runs on the pinned `torch`/`transformers`/`opencv`/`Pillow` stack in
 `viewfinder/requirements.txt`. The extras (ONNX Runtime, diffusers, moderngl)

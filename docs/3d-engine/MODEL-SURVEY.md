@@ -1,0 +1,130 @@
+# Pretrained models for the World Engine (Hugging Face survey, 2026-10-20)
+
+Goal: build a solid 3D world from **any** photo with pretrained models, with
+no training of our own, running locally on an RTX 4060 Laptop (8 GB VRAM,
+23 GB RAM). Licences and sizes below are read from the Hub's model cards on
+2026-10-20.
+
+## Why the current pipeline hits a ceiling
+
+Seen on a slot canyon and a Zion canyon photo in the desktop app:
+
+- **Torn foliage at the start point.** The photo itself shatters into
+  shards and streaks at depth edges. It is meshed from one relative depth
+  map (Depth Anything V2 Small), whose edges are soft, so the mesh is cut in
+  the wrong places.
+- **Walls far too close and blurry.** Scale comes from assuming the eye is
+  1.6 m above a ground plane. In a canyon or a close-up that guess is wrong,
+  and every walking spot is then painted from a stretched render.
+- **Seams and slivers.** The panorama is painted as 11 separate SDXL views,
+  and depth is estimated per view and stitched. The views disagree at their
+  edges.
+
+Each of these is a weakness of a component, and each component has a
+better pretrained replacement on the Hub.
+
+## End-to-end world models: not usable here
+
+| Model | What it does | Licence | Weights | Why not |
+|---|---|---|---|---|
+| `nvidia/Lyra-2.0` | One image to an explorable 3DGS world (WAN-14B) | NVIDIA internal research only | 97 GB | Research only; H100 |
+| `tencent/HY-World-2.0` | Image/text to a 3D world: HY-Pano-2.0 plus WorldMirror-2.0 | Tencent community (`tencent-hy-world-2.0-community`) | 175 GB (panorama model 169 GB) | Panorama model far beyond 8 GB |
+| `tencent/HY-WorldPlay` | Interactive world video | Tencent community | 34–42 GB per model | Multi-GPU (4×) |
+| `Skywork/Matrix-3D` | Panorama video to 3D world | MIT | LoRAs on Wan 2.1/2.2 | ≥12–16 GB even in low-VRAM mode; ~1 h per video on an A800 |
+| `imlixinyang/FlashWorld` | Image to a 3DGS scene in seconds (WAN2.2-5B) | CC BY-NC-SA 4.0 | 21 GB | Non-commercial; too large |
+| `tencent/HunyuanWorld-1` | Panorama to layered world (FLUX.1-dev LoRAs) | Tencent community, on a non-commercial base | 1.6 GB + FLUX.1-dev | "Lite" needs 24 GB |
+
+These are the right ideas, but at data-centre scale. They become candidates
+only if a cloud backend is ever allowed. The local path is to swap
+components.
+
+## Components that fit 8 GB
+
+| Slot | Today | Candidate | Licence | Size | Expected effect |
+|---|---|---|---|---|---|
+| Geometry of the photo and panorama | Depth Anything V2 Small (relative depth) | **MoGe-2** `Ruicheng/moge-2-vitl-normal` / **MoGe-3** `Ruicheng/moge-3-vitl` | MIT | 1.3 / 1.5 GB | Metric scale from the image itself (no eye-height guess, so canyons stop being "far too close"); much sharper object boundaries (fewer torn edges); normals; panorama inference built in |
+| Depth consistent across many views | Per-view estimate, aligned by hand | **Depth Anything 3** `depth-anything/DA3-BASE`, `DA3METRIC-LARGE` | Apache-2.0 (Large and Giant are CC BY-NC) | 0.5 / 1.3 GB | One consistent geometry (and camera poses) for all views of a walking spot at once: no seams or slivers between views |
+| The 360° panorama | 11 SDXL inpainting views | **FLUX.2-klein-base-4B** + **`nomadoor/flux-2-klein-4B-360-erp-outpaint-lora`** | Apache-2.0, both | 7.8 GB transformer + 8 GB text encoder; LoRA 46 MB | The photo placed on a 2:1 canvas and the whole panorama painted in one pass, trained for seam and horizon continuity; no per-view haze or seams |
+| Reconstruction from generated views | Our meshing | `tencent/HY-World-2.0` → HY-WorldMirror-2.0 (1.2B) | Tencent community | 5.1 GB | Feed-forward point maps and 3DGS from several views. Fit at 8 GB unverified (the paper's numbers start at 32 views on data-centre GPUs) |
+| Near-field view of the photo | Mesh layers | `apple/Sharp` | Apple research licence (`apple-amlr`) | 2.8 GB | 3D Gaussians from one photo in under a second, sharp under head motion. Research-only, so not a default |
+| Painting the walking spots | SDXL inpainting + depth ControlNet | FLUX.2-klein-4B (edit or inpaint) | Apache-2.0 | as above | Better detail and prompt following than SDXL. It cannot stay loaded beside SDXL in 8 GB, so one replaces the other |
+
+Also seen, not recommended:
+
+- `facebook/map-anything`: CC BY-NC.
+- `apple/DepthPro-hf`: Apple research licence.
+- Panorama LoRAs on FLUX.1-dev (DiT360, LayerPano3D) and FLUX.2-klein-9B:
+  non-commercial base models.
+
+## Running FLUX.2-klein on 8 GB
+
+- The transformer in bf16 is 7.8 GB, so it needs fp8 or 4-bit quantization
+  (diffusers' GGUF/bnb loaders).
+- The 8 GB text encoder runs once per prompt, then is unloaded.
+- It needs a newer `diffusers` than the pinned 0.35.2. Check that against
+  GeoCLIP's pin of transformers 4.57.
+- The add-on's author warns that the distilled model gives poor results, so
+  it needs the base model with CFG: roughly 2× the steps of a distilled
+  model.
+- Expect a few minutes per 2048×1024 panorama on the 4060. That is
+  comparable to today's ~4–5 minutes for 11 SDXL views, but one coherent
+  image.
+
+## Recommendation (all MIT or Apache-2.0, all local)
+
+1. **MoGe-2 (or MoGe-3) for geometry.** Smallest change, biggest expected
+   effect: real scale, sharp edges. Judge it on the canyon, the pine lake
+   and the street with `view-finder world eval`.
+2. **FLUX.2-klein-base-4B with the 360° outpaint add-on for the panorama.**
+   Prototype it separately first and measure VRAM and time on the 4060.
+3. **Depth Anything 3 (Base or Metric-Large) for joint depth** across a
+   walking spot's views.
+4. Later: Gaussian splats for the near field, built from MoGe's point map
+   by our own code, since SHARP's licence is research-only.
+
+## Measured here
+
+**MoGe-2 against Depth Anything V2 Small**, on seven photos (the
+canyon, pine lake, slot canyon, road, coffee cup, corridor, forest):
+
+- **Edges:** about the same. MoGe-2 is clearly crisper only on the pine
+  lake's tree line (edge alignment 0.85 against 0.68). Neither fixes torn
+  foliage in the photo: that comes from meshing a thin branch in front of
+  a far background as one sheet.
+- **What MoGe-2 adds:**
+  - real-world distances: a cup at 0.3–1.4 m, a corridor at 2–11 m, a slot
+    canyon at 4–32 m;
+  - a sky mask, and good surface normals;
+  - the camera's field of view (see below).
+- **Speed:** 0.3 s per photo, 0.7 GB of VRAM in fp16.
+
+**Field of view.** None of the 2,010 test photos in `images/` carries a
+focal length, so the engine assumed a 26 mm lens for all of them. On 80
+photos with known focal lengths (`local-data/landmarks`):
+
+| Estimate | Median error | Within 10 % |
+|---|---|---|
+| MoGe-2 | 18 % | 28 % |
+| 26 mm default | 37 % | 12 % |
+
+MoGe-2 was closer on 89 % of the photos. It is now used when EXIF has
+none (`fov.py`).
+
+**Why the slot-canyon world failed** (desktop app, 2026-10-20): CLIP
+called a wide Zion canyon "a narrow slot canyon with a river", and SDXL
+painted huge rounded slot-canyon walls right beside the camera, under a pink
+sky. The panorama followed the label, not the photo. A whole-panorama
+outpainter conditioned on the photo itself (the FLUX.2-klein add-on) is the
+candidate fix. The input photo was also only 638×480.
+
+## Sources
+
+- Model cards on huggingface.co for every repository named above, read
+  through the Hub API on 2026-10-20 (licence, files, sizes).
+- Lyra 2.0: https://arxiv.org/abs/2604.13036
+- HY-World 2.0: https://arxiv.org/abs/2604.14268
+- Matrix-3D: https://github.com/SkyworkAI/Matrix-3D
+- FlashWorld: https://arxiv.org/abs/2510.13678
+- MoGe-2: https://arxiv.org/abs/2507.02546
+- MoGe-3: https://arxiv.org/abs/2607.17967
+- SHARP: https://github.com/apple/ml-sharp

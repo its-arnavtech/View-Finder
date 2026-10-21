@@ -113,6 +113,13 @@ async function setupRuntime({ paths, log, platform = process.platform, env = pro
     return runFn(python, ["-m", "pip", "install", ...requirementArgs], { log });
   });
 
+  if (paths.requirementsNoDeps && paths.requirementsNoDeps.length) {
+    await attempt("Installing the field of view model's code (MoGe)", () => {
+      const requirementArgs = paths.requirementsNoDeps.flatMap((file) => ["-r", file]);
+      return runFn(python, ["-m", "pip", "install", "--no-deps", ...requirementArgs], { log });
+    });
+  }
+
   await attempt("Downloading the models (~9 GB, once)", () =>
     runFn(python, ["-m", "viewfinder.world.cli", "setup"], {
       log,

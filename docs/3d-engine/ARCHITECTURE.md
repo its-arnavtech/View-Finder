@@ -469,6 +469,7 @@ viewfinder/world/
   pipeline.py        orchestration, stage timings, progress callback
   server.py          HTTP API, job queue, store, token
   desktop.py         the desktop app's engine process: JSON lines on stdio
+  fov.py             the photo's field of view from MoGe-2 when EXIF has no focal length
   walkthrough.py     renders a world's walk (start point and walking spots), measures holes
   evaluate.py        the evaluation set, measurements and report
   cli.py             build / serve / desktop / eval / setup

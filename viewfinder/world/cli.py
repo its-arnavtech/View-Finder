@@ -135,8 +135,11 @@ def _configure_logging(verbose: bool) -> None:
 
 def _load(args: argparse.Namespace):
     from .depth import load_estimator
+    from .fov import with_field_of_view
 
-    return load_estimator(args.depth_model, device=args.device, model_id=args.depth_model_id)
+    estimator = load_estimator(args.depth_model, device=args.device, model_id=args.depth_model_id)
+    # The photo's field of view from MoGe-2 when installed (fov.py).
+    return with_field_of_view(estimator, args.device) if args.depth_model != "heuristic" else estimator
 
 
 def _load_inpainter(args: argparse.Namespace):
@@ -425,6 +428,20 @@ def _setup(args: argparse.Namespace) -> int:
                 print(f"error: download failed: {exc}", file=sys.stderr)
                 return 1
             installed += result if isinstance(result, list) else [result]
+    from . import fov
+
+    if not fov.installed():
+        print("note: MoGe is not installed, so photos without EXIF get the default lens. "
+              "pip install --no-deps -r viewfinder/requirements-moge.txt")
+    elif fov.model_cached():
+        print("Field of view model (MoGe-2) is already installed.")
+    else:
+        print(f"Downloading {fov.MOGE_MODEL} (~1.3 GB) into the Hugging Face cache…")
+        try:
+            installed.append(fov.download_model())
+        except Exception as exc:
+            print(f"error: download failed: {exc}", file=sys.stderr)
+            return 1
     try:
         import onnxruntime  # noqa: F401
     except ImportError:
