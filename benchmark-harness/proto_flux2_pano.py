@@ -1,11 +1,11 @@
 """Prototype: the 360-degree panorama in one pass with FLUX.2-klein-base-4B and
 the 360 ERP outpaint LoRA (both Apache-2.0), instead of 11 SDXL views.
 
-Runs with the isolated libraries in local-data/proto-libs/flux2 (diffusers
+Runs with the isolated libraries in local-data/flux-libs (diffusers
 0.41 needs huggingface_hub >= 1.32, which the engine's environment cannot
 take while GeoCLIP pins transformers 4.57):
 
-    set PYTHONPATH=local-data/proto-libs/flux2
+    set PYTHONPATH=local-data/flux-libs
     .venv/Scripts/python.exe benchmark-harness/proto_flux2_pano.py OUT_DIR photo [photo ...]
 
 For each photo: MoGe-2 estimates its field of view; the photo is projected
@@ -109,6 +109,51 @@ def load_pipeline(mode: str = "edit"):
     return pipe
 
 
+BAND_PROMPT = ("a seamless photograph, the scene continues naturally across the frame, consistent lighting, "
+               "sharp focus, realistic")
+
+
+def blend_photo(band_pipe, pipe, generated: Image.Image, control: Image.Image, seamless, negative, args) -> Image.Image:
+    """The photo's own pixels pasted into the generated panorama, then a band
+    round its border repainted (inpaint, LoRA off) on a crop around it, so
+    the world and the photo meet without a seam."""
+    import cv2
+
+    canvas = np.asarray(generated.convert("RGB").resize(SIZE)).copy()
+    reference = np.asarray(control)
+    known = ~np.all(reference == (0, 255, 0), axis=-1)
+    canvas[known] = reference[known]
+    outside, inside = 48, 16  # pixels of the 2048-wide panorama
+    grown = cv2.dilate(known.astype(np.uint8), np.ones((2 * outside + 1,) * 2, np.uint8)) > 0
+    core = cv2.erode(known.astype(np.uint8), np.ones((2 * inside + 1,) * 2, np.uint8)) > 0
+    band = grown & ~core
+    rows, cols = np.nonzero(grown)
+    pad = 96
+    top, bottom = max(0, rows.min() - pad), min(SIZE[1], rows.max() + pad)
+    left, right = max(0, cols.min() - pad), min(SIZE[0], cols.max() + pad)
+    # Multiples of 16 (the latent patch), at most ~1 MP so the pipeline keeps it at full size.
+    height, width = (bottom - top) // 16 * 16, (right - left) // 16 * 16
+    bottom, right = top + height, left + width
+    crop = Image.fromarray(canvas[top:bottom, left:right])
+    mask = Image.fromarray((band[top:bottom, left:right] * 255).astype(np.uint8))
+    pipe.disable_lora()
+    try:
+        out = band_pipe(
+            image=crop, mask_image=mask, prompt_embeds=seamless.to("cuda"), negative_prompt_embeds=negative.to("cuda"),
+            height=height, width=width, strength=args.band_strength, num_inference_steps=args.steps,
+            guidance_scale=args.guidance, generator=torch.Generator("cuda").manual_seed(args.seed),
+        ).images[0]
+    finally:
+        pipe.enable_lora()
+    repainted = np.asarray(out.convert("RGB").resize((width, height)))
+    weight = cv2.GaussianBlur(band.astype(np.float32), (0, 0), 6)[top:bottom, left:right, None]
+    weight = np.where(core[top:bottom, left:right, None], 0.0, weight)
+    region = canvas[top:bottom, left:right].astype(np.float32)
+    canvas[top:bottom, left:right] = (region * (1 - weight) + repainted * weight).astype(np.uint8)
+    canvas[core] = reference[core]  # the photo's interior stays pixel-exact
+    return Image.fromarray(canvas)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("out", type=Path)
@@ -117,9 +162,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--guidance", type=float, default=5.0)
     parser.add_argument("--seed", type=int, default=12345)
     parser.add_argument("--prompt", default="", help="extra text after the trigger words")
-    parser.add_argument("--mode", choices=("edit", "inpaint"), default="edit",
+    parser.add_argument("--mode", choices=("edit", "inpaint", "hybrid"), default="edit",
                         help="edit: the LoRA's own mode, repaints the whole canvas; inpaint: keeps the photo's "
-                             "pixels and paints only the green")
+                             "pixels and paints only the green; hybrid: edit, the photo pasted back, then a band "
+                             "round its border repainted (inpaint, on a crop at full resolution)")
+    parser.add_argument("--band-strength", type=float, default=0.85, help="hybrid: repaint strength of the band")
     parser.add_argument("--reference", action="store_true",
                         help="inpaint: also give the canvas as a reference image (the LoRA's training input); "
                              "doubles the tokens and spills past 8 GB at 2048x1024")
@@ -136,10 +183,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{photo.name[:40]}: hFOV {hfov:.0f} deg", flush=True)
 
     started = time.perf_counter()
-    positive, negative = encode([f"{TRIGGER} {args.prompt}".strip(), NEGATIVE])
+    positive, negative, seamless = encode([f"{TRIGGER} {args.prompt}".strip(), NEGATIVE, BAND_PROMPT])
     print(f"prompts encoded in {time.perf_counter() - started:.0f} s", flush=True)
     started = time.perf_counter()
-    pipe = load_pipeline(args.mode)
+    pipe = load_pipeline("inpaint" if args.mode == "inpaint" else "edit")
+    band_pipe = None
+    if args.mode == "hybrid":
+        from diffusers import Flux2KleinInpaintPipeline
+
+        band_pipe = Flux2KleinInpaintPipeline.from_pipe(pipe)  # the same transformer, no second copy
+        band_pipe.set_progress_bar_config(disable=True)
     print(f"pipeline loaded in {time.perf_counter() - started:.0f} s; VRAM {torch.cuda.memory_allocated() / 2**30:.1f} GB",
           flush=True)
     for photo, hfov, control in jobs:
@@ -157,6 +210,9 @@ def main(argv: list[str] | None = None) -> int:
             image = pipe(image=control, mask_image=mask, image_reference=reference, strength=1.0, **common).images[0]
         else:
             image = pipe(image=[control], **common).images[0]
+        if args.mode == "hybrid":
+            image.save(args.out / f"{photo.stem[:24]}_edit_pano.png")
+            image = blend_photo(band_pipe, pipe, image, control, seamless, negative, args)
         seconds = time.perf_counter() - started
         image.save(args.out / f"{photo.stem[:24]}_{args.mode}_pano.png")
         print(f"{photo.name[:40]}: {seconds:.0f} s, peak VRAM {torch.cuda.max_memory_allocated() / 2**30:.1f} GB",

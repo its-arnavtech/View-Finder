@@ -117,6 +117,9 @@ def build_parser() -> argparse.ArgumentParser:
         "the SDXL surround generator (~7 GB) and its depth guidance (~0.55 GB)",
     )
     setup.add_argument("--no-generator", action="store_true", help="skip the ~9.3 GB generator, depth guidance and CLIP models")
+    setup.add_argument("--flux", action="store_true",
+                       help="also install the one-pass FLUX.2-klein panorama helper (its libraries and ~16 GB of "
+                       "weights); turn it on with VIEWFINDER_PANORAMA=flux")
     setup.add_argument("--depth-model-id", default=DEPTH_ANYTHING_SMALL)
     setup.add_argument("-v", "--verbose", action="store_true")
     return parser
@@ -428,6 +431,14 @@ def _setup(args: argparse.Namespace) -> int:
                 print(f"error: download failed: {exc}", file=sys.stderr)
                 return 1
             installed += result if isinstance(result, list) else [result]
+    if getattr(args, "flux", False):
+        from . import flux
+
+        try:
+            installed.append(str(flux.install()))
+        except Exception as exc:
+            print(f"error: the FLUX panorama helper could not be installed: {exc}", file=sys.stderr)
+            return 1
     from . import fov
 
     if not fov.installed():

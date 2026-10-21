@@ -162,6 +162,27 @@ class SDXLBackend:
         self.steps = steps
         self.guidance = guidance
         self._lock = threading.Lock()
+        # The one-pass FLUX.2 panorama helper, when turned on (flux.py).
+        from .flux import load as load_flux
+
+        self.flux = load_flux()
+
+    def offload(self) -> None:
+        """Out of GPU memory while the FLUX panorama helper runs: beside it
+        the 8 GB card would spill. The text encoders live in RAM already."""
+        with self._lock:
+            self._pipe.unet.to("cpu")
+            self._pipe.vae.to("cpu")
+            if self._control_pipe is not None:
+                self._control_pipe.controlnet.to("cpu")
+            self.release_memory()
+
+    def restore(self) -> None:
+        with self._lock:
+            self._pipe.unet.to(self.device)
+            self._pipe.vae.to(self.device)
+            if self._control_pipe is not None:
+                self._control_pipe.controlnet.to(self.device)
 
     def _embed(self, prompt: str, negative: str) -> tuple:
         key = (prompt, negative)
@@ -295,7 +316,10 @@ class SDXLBackend:
         self._torch.cuda.empty_cache()
 
     def describe(self) -> dict[str, str]:
-        return {"generator": self.name, "model": SDXL_INPAINT, "device": self.device}
+        info = {"generator": self.name, "model": SDXL_INPAINT, "device": self.device}
+        if self.flux is not None:
+            info["panorama"] = self.flux.name
+        return info
 
 
 def models_cached() -> bool:

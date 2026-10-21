@@ -127,15 +127,26 @@ def build_surround(
     else:
         panorama, known = photo_to_equirect(rgb, camera, *PANORAMA_SIZE)
         u, v, inside = project_to_photo(camera, equirect_directions(*PANORAMA_SIZE))
-        completion = complete_panorama(
-            panorama,
-            known,
-            scene,
-            backend,
-            view_size=PANORAMA_SIZE[0] // 4,
-            progress=(lambda done, total: progress(done / total)) if progress else None,
-            protected=photo_interior(camera, u, v, inside & known),
-        )
+        completion = None
+        flux = getattr(backend, "flux", None)
+        if flux is not None:
+            try:
+                completion = flux_panorama(rgb, camera, scene, backend, flux, panorama, known,
+                                           photo_interior(camera, u, v, inside & known))
+            except Exception as exc:  # the SDXL views are always there to fall back on
+                logger.warning("FLUX panorama failed (%s); painting the SDXL views instead", exc)
+        if completion is not None:
+            panorama = completion.panorama
+        else:
+            completion = complete_panorama(
+                panorama,
+                known,
+                scene,
+                backend,
+                view_size=PANORAMA_SIZE[0] // 4,
+                progress=(lambda done, total: progress(done / total)) if progress else None,
+                protected=photo_interior(camera, u, v, inside & known),
+            )
         timings["generate"] = time.perf_counter() - clock
         _store_cached(cache_dir, rgb, camera, scene, backend_info, completion)
 
@@ -145,6 +156,39 @@ def build_surround(
     disparity = stitch_and_clean(small, known_disparity, inside, estimate)
     timings["depth"] = time.perf_counter() - clock
     return Surround(panorama, disparity, scene, completion, timings, backend_info)
+
+
+def flux_panorama(
+    rgb: np.ndarray, camera: Intrinsics, scene: Scene, backend: Any, flux: Any, photo: np.ndarray,
+    known: np.ndarray, protected: np.ndarray,
+) -> Completion:
+    """The panorama in one pass by the FLUX.2 helper (flux.py), at 2048x1024,
+    brought to PANORAMA_SIZE with the photo's own pixels at full resolution:
+    exact inside, faded into the generated world across the ring."""
+    from .flux import GREEN, SIZE, prompt_for
+
+    started = time.perf_counter()
+    control, small_known = photo_to_equirect(rgb, camera, *SIZE)
+    control[~small_known] = GREEN
+    offload, restore = getattr(backend, "offload", None), getattr(backend, "restore", None)
+    if offload:
+        offload()
+    try:
+        generated = flux.generate(control, prompt_for(scene))
+    finally:
+        if restore:
+            restore()
+    panorama = cv2.resize(generated, PANORAMA_SIZE, interpolation=cv2.INTER_LANCZOS4)
+    # Across the ring (known, not protected) the photo fades in over the
+    # generated world, as complete_panorama blends its own.
+    ring = known & ~protected
+    to_photo = cv2.distanceTransform((~protected).astype(np.uint8), cv2.DIST_L2, 5)
+    to_world = cv2.distanceTransform(known.astype(np.uint8), cv2.DIST_L2, 5)
+    generated_share = to_photo / np.maximum(to_photo + to_world, 1e-6)
+    weight = np.where(protected, 0.0, np.where(ring, generated_share, 1.0))[..., None]
+    panorama = (photo.astype(np.float32) * (1 - weight) + panorama.astype(np.float32) * weight).astype(np.uint8)
+    panorama[protected] = photo[protected]
+    return Completion(panorama, ~protected, [], time.perf_counter() - started)
 
 
 def _cache_key(rgb: np.ndarray, camera: Intrinsics, scene: Scene, backend: dict[str, str]) -> str:

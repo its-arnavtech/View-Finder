@@ -144,7 +144,7 @@ go after the trigger.
 **Integration needs a dependency decision.** diffusers 0.41 needs
 huggingface_hub ≥ 1.32 and transformers 5; GeoCLIP's pin keeps
 transformers 4.57. The prototype runs with its own library folder
-(`local-data/proto-libs/flux2`) on the engine's PyTorch.
+(`local-data/flux-libs`) on the engine's PyTorch.
 
 ## Sources
 

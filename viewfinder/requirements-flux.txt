@@ -1,0 +1,17 @@
+# The FLUX.2-klein panorama helper's libraries (viewfinder/world/flux.py).
+# Installed WITHOUT dependencies into their own folder, in front of the
+# engine's environment, by `view-finder world setup --flux`:
+#
+#   python -m pip install --no-deps --target local-data/flux-libs -r viewfinder/requirements-flux.txt
+#
+# They cannot go into the engine's environment: diffusers 0.41 needs
+# huggingface_hub 1.x and transformers 5, and GeoCLIP 1.2.0 breaks under
+# transformers 5 (see requirements.txt). PyTorch, numpy, Pillow and the rest
+# come from the engine's environment.
+diffusers==0.41.0
+huggingface_hub==1.33.0
+transformers==5.20.2
+tokenizers==0.23.3
+peft==0.21.2
+accelerate==1.15.0
+bitsandbytes==0.50.2
