@@ -134,17 +134,64 @@ words alone, the Gothic corridor became a big white hall with furniture and
 a few people, so the engine's scene description ("empty", the style) would
 go after the trigger.
 
-**Next:** keep edit mode's coherence and the photo's pixels:
+**Keeping the photo** (canyon, pine lake, an arid plain; 2026-10-21):
 
-1. generate the world in edit mode;
-2. paste the photo back (the engine already keeps it pixel-exact);
-3. repaint only a band round its border, with inpaint mode at low strength,
-   so the two meet without a seam.
+| Method | Time | Result |
+|---|---|---|
+| Hybrid: edit mode, the photo pasted back, a band round it repainted (inpaint, LoRA off) | 5.1 min + 0.8–1.4 min | The photo kept, but the world does not carry on from it: the canyon's red walls stop dead against a green hillside. The band repaint also left blocky patches |
+| **Pinned** edit mode: after every step the photo's latent tokens are reset to the photo at that step's noise level (RePaint); the LoRA keeps the canvas as its reference | 4.9–5.2 min, 7.1 GB | The world grows out of the photo: the canyon's walls continue as red cliffs beyond its edge, and the lake's shore and islands carry on |
 
-**Integration needs a dependency decision.** diffusers 0.41 needs
-huggingface_hub ≥ 1.32 and transformers 5; GeoCLIP's pin keeps
-transformers 4.57. The prototype runs with its own library folder
-(`local-data/flux-libs`) on the engine's PyTorch.
+Two details of the pinned method:
+
+- **Colour.** The VAE decodes the whole panorama at once (group norms), so the
+  painted world tints even the pinned photo, blue up by 15–35 levels.
+  Decoding the photo's own latents inside the painted ones reproduced the
+  tint exactly. A per-channel gain and offset fitted over the pinned region
+  takes it off the whole panorama (error against the photo 16 → 10–15, the
+  VAE's own round trip is 8–10).
+- **The edge.** One ring of tokens inside the photo's edge is left to the
+  model, and the photo's pixels fade in over 16 px.
+
+- **The edge, the sky, and behind.** Pinned or not, the model paints its own
+  sky. The pine lake's hazy photo sat in a deeper blue as a pale box. A
+  smooth colour field fixes it: the difference along the photo's edge,
+  spread outward and fading over ~160 px. Differences too large to be a
+  cast are ignored, because spreading "trees minus sky" smudged the sky.
+  The panorama's two ends, which meet behind you, also differed in light;
+  each side takes half the step over 256 columns.
+
+**Whole worlds, SDXL views against the FLUX panorama** (mobile, the same
+engine otherwise, `local-data/world-eval/builds-{sdxl,flux}`, 2026-10-21):
+
+| Photo | SDXL views | FLUX panorama |
+|---|---|---|
+| Zion canyon (the user's) | Slot-canyon walls all round the camera; walking in leads into an Antelope-style slot | An open Zion valley: red cliffs on every side, desert scrub. But the walking spot's SDXL views still painted slot walls, prompted with CLIP's "narrow slot canyon" |
+| Pine lake | Underwater rock shelves, trees pressing in, mismatched light | An open lake ringed by pine shore and islands, consistent at the walking spot too |
+| Gothic corridor | A clean Gothic cloister | Walls lit green: the add-on's green canvas spills into rooms |
+
+So:
+
+- **Outdoors, FLUX makes the panorama**, wherever it's installed.
+- **Rooms keep the SDXL views** (`surround.py`).
+- **At walking spots in a FLUX world**, out in nature, the SDXL views are
+  prompted without CLIP's name for the place, only GeoCLIP's country and
+  region and the light (`flux.follow_panorama`).
+
+Time: about 10–11 min a world against 7–8.5 with SDXL, ~6 min of it the
+panorama.
+
+**Integration.** diffusers 0.41 needs huggingface_hub ≥ 1.32 and
+transformers 5, and GeoCLIP's pin keeps transformers 4.57. So the panorama
+runs in a helper process (`viewfinder/world/flux_worker.py`) on the
+engine's PyTorch, with its own library folder: `local-data/flux-libs` in a
+checkout, `runtime/flux-libs` beside the desktop app's runtime.
+
+- **Install:** `view-finder world setup --flux` (the app's setup runs it).
+- **Off switch:** `VIEWFINDER_PANORAMA=sdxl`.
+- **Memory:** SDXL is released while the helper runs and read back from
+  disk after, in 5 s. Parked in RAM it took 8.3 GB, and with the helper
+  loading its own weights a 24 GB laptop fell to 0.2 GB free.
+- **Offline:** the helper runs with `HF_HUB_OFFLINE=1`.
 
 ## Sources
 

@@ -87,6 +87,16 @@ class ViewBackend(Protocol):
     def describe(self) -> dict[str, str]: ...
 
 
+def _tile(vae) -> None:
+    """The VAE decodes in overlapping 512-pixel tiles. Decoding a whole 1024
+    view at once was the peak that, on top of the resident UNet, spilled the
+    8 GB card into system memory: a station that takes four minutes ran for
+    twenty."""
+    vae.enable_tiling()
+    vae.tile_sample_min_size = 512
+    vae.tile_latent_min_size = 64
+
+
 class SDXLBackend:
     """Stable Diffusion XL inpainting (CreativeML Open RAIL++-M) on the local GPU."""
 
@@ -125,16 +135,14 @@ class SDXLBackend:
         self._encode = full.encode_prompt
         full.unet.to(device)
         full.vae.to(device)
-        # The VAE decodes in overlapping 512-pixel tiles. Decoding a whole
-        # 1024 view at once was the peak that, on top of the resident UNet,
-        # spilled the 8 GB card into system memory: a station that takes four
-        # minutes ran for twenty.
-        full.vae.enable_tiling()
-        full.vae.tile_sample_min_size = 512
-        full.vae.tile_latent_min_size = 64
+        _tile(full.vae)
         self._pipe = StableDiffusionXLInpaintPipeline(
             **{**full.components, "text_encoder": None, "text_encoder_2": None}
         )
+        # ``full`` lives on for its encode_prompt, which needs only the text
+        # encoders: holding the UNet and VAE too, it kept them on the GPU
+        # through ``offload``.
+        full.register_modules(unet=None, vae=None)
         # DPM++ 2M with Karras sigmas: crisper detail than the default Euler
         # sampler at the same step count.
         from diffusers import DPMSolverMultistepScheduler
@@ -167,22 +175,42 @@ class SDXLBackend:
 
         self.flux = load_flux()
 
+    def _pipes(self) -> list:
+        return [self._pipe] + ([self._control_pipe] if self._control_pipe is not None else [])
+
     def offload(self) -> None:
-        """Out of GPU memory while the FLUX panorama helper runs: beside it
-        the 8 GB card would spill. The text encoders live in RAM already."""
+        """The UNet, VAE and ControlNet let go while the FLUX panorama helper
+        runs: beside it the 8 GB card would spill. Not parked in RAM: there
+        they took 8.3 GB while the helper loaded its own weights, and a
+        24 GB laptop fell to 0.2 GB free. ``restore`` reads them back from
+        disk. The text encoders live in RAM already."""
         with self._lock:
-            self._pipe.unet.to("cpu")
-            self._pipe.vae.to("cpu")
+            for pipe in self._pipes():
+                pipe.register_modules(unet=None, vae=None)
             if self._control_pipe is not None:
-                self._control_pipe.controlnet.to("cpu")
+                self._control_pipe.register_modules(controlnet=None)
             self.release_memory()
 
     def restore(self) -> None:
+        from diffusers import AutoencoderKL, UNet2DConditionModel
+
+        torch = self._torch
+        started = time.perf_counter()
         with self._lock:
-            self._pipe.unet.to(self.device)
-            self._pipe.vae.to(self.device)
+            unet = UNet2DConditionModel.from_pretrained(
+                SDXL_INPAINT, subfolder="unet", torch_dtype=torch.float16, variant="fp16", local_files_only=True
+            ).to(self.device)
+            vae = AutoencoderKL.from_pretrained(SDXL_VAE, torch_dtype=torch.float16, local_files_only=True)
+            _tile(vae.to(self.device))
+            for pipe in self._pipes():
+                pipe.register_modules(unet=unet, vae=vae)
             if self._control_pipe is not None:
-                self._control_pipe.controlnet.to(self.device)
+                from diffusers import ControlNetModel
+
+                self._control_pipe.register_modules(controlnet=ControlNetModel.from_pretrained(
+                    SDXL_DEPTH_CONTROL, torch_dtype=torch.float16, variant="fp16", local_files_only=True
+                ).to(self.device))
+        logger.info("SDXL read back onto the GPU in %.0f s", time.perf_counter() - started)
 
     def _embed(self, prompt: str, negative: str) -> tuple:
         key = (prompt, negative)

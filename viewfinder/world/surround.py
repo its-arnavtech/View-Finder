@@ -118,6 +118,13 @@ def build_surround(
     timings["scene"] = time.perf_counter() - clock
     describe = getattr(backend, "describe", None)
     backend_info = describe() if describe else {}
+    flux = getattr(backend, "flux", None)
+    if flux is not None and scene.enclosed:
+        # Rooms keep the SDXL views: FLUX's add-on lit the Gothic corridor's
+        # walls green from its canvas, and the SDXL cloister was cleaner.
+        flux = None
+    if flux is None:  # cached and reported as what makes it: the SDXL views
+        backend_info = _without_flux(backend_info)
 
     clock = time.perf_counter()
     cached = _load_cached(cache_dir, rgb, camera, scene, backend_info)
@@ -128,13 +135,13 @@ def build_surround(
         panorama, known = photo_to_equirect(rgb, camera, *PANORAMA_SIZE)
         u, v, inside = project_to_photo(camera, equirect_directions(*PANORAMA_SIZE))
         completion = None
-        flux = getattr(backend, "flux", None)
         if flux is not None:
             try:
                 completion = flux_panorama(rgb, camera, scene, backend, flux, panorama, known,
                                            photo_interior(camera, u, v, inside & known))
             except Exception as exc:  # the SDXL views are always there to fall back on
                 logger.warning("FLUX panorama failed (%s); painting the SDXL views instead", exc)
+                backend_info = _without_flux(backend_info)
         if completion is not None:
             panorama = completion.panorama
         else:
@@ -149,6 +156,10 @@ def build_surround(
             )
         timings["generate"] = time.perf_counter() - clock
         _store_cached(cache_dir, rgb, camera, scene, backend_info, completion)
+    if "panorama" in backend_info:
+        from .flux import follow_panorama
+
+        scene = follow_panorama(scene)
 
     clock = time.perf_counter()
     known_disparity, inside = photo_disparity_to_equirect(scene_disparity, camera, *DEPTH_SIZE)
@@ -156,6 +167,10 @@ def build_surround(
     disparity = stitch_and_clean(small, known_disparity, inside, estimate)
     timings["depth"] = time.perf_counter() - clock
     return Surround(panorama, disparity, scene, completion, timings, backend_info)
+
+
+def _without_flux(backend_info: dict[str, str]) -> dict[str, str]:
+    return {k: v for k, v in backend_info.items() if k != "panorama"}
 
 
 def flux_panorama(

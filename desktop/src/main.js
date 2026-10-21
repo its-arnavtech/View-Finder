@@ -10,7 +10,7 @@ const path = require("path");
 
 const gpu = require("./gpu");
 const { Engine, parseArgs } = require("./engine");
-const { findPython, locate } = require("./paths");
+const { findPython, locate, venvPython } = require("./paths");
 const { setupRuntime } = require("./runtime");
 const { ID, listWorlds, readWorld } = require("./worlds");
 
@@ -62,6 +62,12 @@ if (!starting) {
 }
 
 /* ---------------- engine ---------------- */
+// The app's own runtime keeps the FLUX helper's libraries beside it; a
+// checkout's .venv finds them in local-data/flux-libs by itself.
+function fluxEnv(python) {
+  return python === venvPython(paths.runtimeVenv) ? { VIEWFINDER_FLUX_LIBS: paths.fluxLibs } : {};
+}
+
 function startEngine(python) {
   engine = new Engine({
     python,
@@ -69,7 +75,7 @@ function startEngine(python) {
     store: paths.store,
     logFile: path.join(paths.logs, "engine.log"),
     gpuPolicy,
-    env: gpu.engineEnv(gpuPolicy),
+    env: { ...gpu.engineEnv(gpuPolicy), ...fluxEnv(python) },
     extraArgs: parseArgs(process.env.VIEWFINDER_ENGINE_ARGS),
   });
   engine.start();

@@ -191,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.mode == "hybrid":
         from diffusers import Flux2KleinInpaintPipeline
 
-        band_pipe = Flux2KleinInpaintPipeline.from_pipe(pipe)  # the same transformer, no second copy
+        band_pipe = Flux2KleinInpaintPipeline.from_pipe(pipe, torch_dtype=torch.bfloat16)  # same transformer
         band_pipe.set_progress_bar_config(disable=True)
     print(f"pipeline loaded in {time.perf_counter() - started:.0f} s; VRAM {torch.cuda.memory_allocated() / 2**30:.1f} GB",
           flush=True)

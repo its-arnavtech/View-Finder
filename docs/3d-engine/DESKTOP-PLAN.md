@@ -140,7 +140,9 @@ models**, not tuning the current pipeline. See
 
 - MoGe-2 for the field of view: done.
 - A one-pass 360° panorama with FLUX.2-klein-base-4B and a 360 outpaint
-  LoRA: prototyping.
+  LoRA: the panorama for outdoor photos (rooms keep the SDXL views).
+- Next: walking spots. Their SDXL views are still the weakest part of a
+  FLUX world.
 - Depth Anything 3 for joint depth across views.
 
 All MIT or Apache-2.0, all within 8 GB.

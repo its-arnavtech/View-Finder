@@ -9,10 +9,12 @@ breaks under transformers 5), so it runs as its own process: the engine's
 Python and PyTorch, with a small folder of those libraries in front
 (``requirements-flux.txt``, installed by ``view-finder world setup --flux``
 into ``local-data/flux-libs``). One process per panorama; it exits and its
-GPU memory is returned. The engine moves SDXL out of GPU memory meanwhile.
+GPU memory is returned. The engine lets SDXL go meanwhile.
 
-Off by default until judged on the evaluation set: ``VIEWFINDER_PANORAMA=flux``
-turns it on. Any failure falls back to the SDXL views.
+The panorama for outdoor photos wherever it is installed (rooms keep the
+SDXL views, surround.py). ``VIEWFINDER_PANORAMA=sdxl`` turns it off;
+``=flux`` insists, and warns when it is missing. Any failure falls back to
+the SDXL views.
 """
 
 from __future__ import annotations
@@ -68,8 +70,10 @@ def weights_cached() -> bool:
     ))
 
 
-def enabled() -> bool:
-    return os.environ.get(PANORAMA_ENV, "").strip().lower() == "flux"
+def choice() -> str:
+    """"flux" (insisted on), "sdxl" (turned off) or "" (when installed)."""
+    value = os.environ.get(PANORAMA_ENV, "").strip().lower()
+    return value if value in ("flux", "sdxl") else ""
 
 
 def prompt_for(scene) -> str:
@@ -87,10 +91,22 @@ def prompt_for(scene) -> str:
     return ". ".join(p for p in parts if p) + "."
 
 
+def follow_panorama(scene):
+    """The scene the walking spots' SDXL views are prompted with inside a
+    FLUX world. Out in nature CLIP's name for the place stays out of them as
+    it stays out of the panorama: given "a narrow slot canyon", the views
+    3 m into an open Zion valley painted slot walls round the camera again.
+    GeoCLIP's country and region and the light stay. Built places keep
+    their name (and their style)."""
+    from dataclasses import replace
+
+    return replace(scene, place="a natural landscape") if scene.setting == "nature" else scene
+
+
 class FluxPanorama:
     """Runs one panorama per helper process."""
 
-    name = "flux2-klein-base-4b+360-erp-lora"
+    name = "flux2-klein-base-4b+360-erp-lora+pinned+harmonised"
 
     def __init__(self, python: str = sys.executable, libs: Path | None = None, timeout: float = TIMEOUT_S,
                  worker: Path = WORKER) -> None:
@@ -110,7 +126,10 @@ class FluxPanorama:
             cv2.imwrite(str(control_path), cv2.cvtColor(control, cv2.COLOR_RGB2BGR))
             request = {"op": "panorama", "control": str(control_path), "out": str(out_path), "prompt": prompt,
                        "seed": seed}
-            env = {**os.environ, "PYTHONPATH": str(self.libs), "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+            # Offline: the weights are on disk (load() checks), and a build
+            # should not ask the Hugging Face Hub about them every time.
+            env = {**os.environ, "PYTHONPATH": str(self.libs), "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8",
+                   "HF_HUB_OFFLINE": "1"}
             with open(log_path, "w", encoding="utf-8") as log:
                 try:
                     done = subprocess.run(
@@ -133,16 +152,18 @@ class FluxPanorama:
 
 
 def load() -> FluxPanorama | None:
-    """The helper when it is turned on and installed, else None."""
-    if not enabled():
+    """The helper when it is installed and not turned off, else None."""
+    wanted = choice()
+    if wanted == "sdxl":
         return None
+    missing = None
     if not installed():
-        logger.warning("VIEWFINDER_PANORAMA=flux, but its libraries are not in %s: run "
-                       "`view-finder world setup --flux`; using SDXL views", libs_dir())
-        return None
-    if not weights_cached():
-        logger.warning("VIEWFINDER_PANORAMA=flux, but FLUX.2-klein is not downloaded: run "
-                       "`view-finder world setup --flux`; using SDXL views")
+        missing = f"its libraries are not in {libs_dir()}"
+    elif not weights_cached():
+        missing = "FLUX.2-klein is not downloaded"
+    if missing:
+        (logger.warning if wanted == "flux" else logger.info)(
+            "No FLUX panorama (%s): run `view-finder world setup --flux`; using SDXL views", missing)
         return None
     return FluxPanorama()
 
