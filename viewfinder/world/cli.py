@@ -90,12 +90,36 @@ def build_parser() -> argparse.ArgumentParser:
     )
     depth_options(desktop)
 
+    evaluate = commands.add_parser(
+        "eval", help="build an evaluation set of photos and write a report to judge the engine by"
+    )
+    evaluate.add_argument("--set", type=Path, default=None,
+                          help="evaluation set (default: benchmark-harness/world_eval_set.json)")
+    evaluate.add_argument("--out", type=Path, default=None,
+                          help="run directory (default: local-data/world-eval/runs/<date>-<quality>-<tier>)")
+    evaluate.add_argument("--quality", choices=list(PROFILES), default="desktop", help="(default: %(default)s)")
+    evaluate.add_argument("--tier", choices=("core", "full"), default="core",
+                          help="core: the quick set; full: every photo (default: %(default)s)")
+    evaluate.add_argument("--only", nargs="+", default=(), metavar="ID_OR_KIND",
+                          help="only these photos, by id or kind (e.g. pine-lake, nature, built/road)")
+    evaluate.add_argument("--force", action="store_true", help="rebuild photos that already have a result")
+    evaluate.add_argument("--report-only", action="store_true", help="rewrite the report from the results in --out")
+    evaluate.add_argument("--surround-cache", type=Path, default=Path("local-data") / "surround-cache",
+                          help="generated panoramas are reused from here (default: %(default)s)")
+    evaluate.add_argument("--allow-busy-gpu", action="store_true",
+                          help="run even when another program holds GPU memory (the desktop app, a server); "
+                          "builds may then spill out of GPU memory and run several times slower")
+    depth_options(evaluate)
+
     setup = commands.add_parser(
         "setup",
         help="download the models once: depth (~100 MB), LaMa (~93 MB), scene CLIP (~1.7 GB), "
         "the SDXL surround generator (~7 GB) and its depth guidance (~0.55 GB)",
     )
     setup.add_argument("--no-generator", action="store_true", help="skip the ~9.3 GB generator, depth guidance and CLIP models")
+    setup.add_argument("--flux", action="store_true",
+                       help="also install the one-pass FLUX.2-klein panorama helper (its libraries and ~16 GB of "
+                       "weights); turn it on with VIEWFINDER_PANORAMA=flux")
     setup.add_argument("--depth-model-id", default=DEPTH_ANYTHING_SMALL)
     setup.add_argument("-v", "--verbose", action="store_true")
     return parser
@@ -114,8 +138,11 @@ def _configure_logging(verbose: bool) -> None:
 
 def _load(args: argparse.Namespace):
     from .depth import load_estimator
+    from .fov import with_field_of_view
 
-    return load_estimator(args.depth_model, device=args.device, model_id=args.depth_model_id)
+    estimator = load_estimator(args.depth_model, device=args.device, model_id=args.depth_model_id)
+    # The photo's field of view from MoGe-2 when installed (fov.py).
+    return with_field_of_view(estimator, args.device) if args.depth_model != "heuristic" else estimator
 
 
 def _load_inpainter(args: argparse.Namespace):
@@ -153,6 +180,71 @@ def _load_generator(args: argparse.Namespace):
     # On the CPU: the GPU memory goes to the generator (CLIP takes ~1 s there).
     classify = load_scene_classifier("cpu").classify if clip_cached() else None
     return backend, classify
+
+
+# Above this much GPU memory in use before an evaluation starts, another
+# program (the desktop app, a server) holds the models: two copies of SDXL do
+# not fit in 8 GB.
+BUSY_GPU_MIB = 2000
+
+
+def _eval(args: argparse.Namespace) -> int:
+    import datetime
+
+    from . import evaluate
+    from .generate import GeneratorUnavailable
+    from .inpaint import InpainterUnavailable
+
+    out = args.out or Path("local-data") / "world-eval" / "runs" / (
+        f"{datetime.date.today().isoformat()}-{args.quality}-{args.tier}"
+    )
+    if args.report_only:
+        results = evaluate.collect(out)
+        if not results:
+            print(f"error: no results under {out}", file=sys.stderr)
+            return 2
+        print(evaluate.write_report(results, out, {"quality": args.quality}))
+        return 0
+    photos = evaluate.select(evaluate.load_set(args.set or evaluate.DEFAULT_SET), args.tier, tuple(args.only))
+    if not photos:
+        print("error: no photo in the evaluation set matches", file=sys.stderr)
+        return 2
+    busy = evaluate.gpu_memory_used_mib()
+    if busy is not None and busy > BUSY_GPU_MIB and not args.allow_busy_gpu:
+        print(
+            f"error: {busy / 1024:.1f} GB of GPU memory is already in use by another program (the desktop app "
+            "or a world server?). Close it first, or pass --allow-busy-gpu.",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        import psutil
+
+        battery = psutil.sensors_battery()
+        if battery is not None and not battery.power_plugged:
+            print(f"warning: on battery ({battery.percent:.0f}%): builds run about half as fast and drain it",
+                  file=sys.stderr)
+    except Exception:
+        pass
+    try:
+        estimator = _load(args)
+        inpainter = _load_inpainter(args)
+        generator, classify = _load_generator(args)
+    except (DepthModelUnavailable, InpainterUnavailable, GeneratorUnavailable) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    engine = evaluate.EngineParts(estimator, inpainter, generator, classify)
+    print(f"Evaluating {len(photos)} photos at {args.quality} quality into {out}")
+    results = evaluate.run(
+        photos, out, args.quality, engine, args.surround_cache if generator is not None else None,
+        force=args.force, log=lambda line: print(line, flush=True),
+    )
+    report = evaluate.write_report(results, out, {"quality": args.quality, "tier": args.tier})
+    for group, row in evaluate.summary(results).items():
+        print(f"  {group:8s} built {row['built']}/{row['photos']}, failed {row['failed']}, "
+              f"median {row['median_minutes']} min")
+    print(report)
+    return 0 if all("error" not in r for r in results) else 1
 
 
 def _build(args: argparse.Namespace) -> int:
@@ -339,6 +431,28 @@ def _setup(args: argparse.Namespace) -> int:
                 print(f"error: download failed: {exc}", file=sys.stderr)
                 return 1
             installed += result if isinstance(result, list) else [result]
+    if getattr(args, "flux", False):
+        from . import flux
+
+        try:
+            installed.append(str(flux.install()))
+        except Exception as exc:
+            print(f"error: the FLUX panorama helper could not be installed: {exc}", file=sys.stderr)
+            return 1
+    from . import fov
+
+    if not fov.installed():
+        print("note: MoGe is not installed, so photos without EXIF get the default lens. "
+              "pip install --no-deps -r viewfinder/requirements-moge.txt")
+    elif fov.model_cached():
+        print("Field of view model (MoGe-2) is already installed.")
+    else:
+        print(f"Downloading {fov.MOGE_MODEL} (~1.3 GB) into the Hugging Face cache…")
+        try:
+            installed.append(fov.download_model())
+        except Exception as exc:
+            print(f"error: download failed: {exc}", file=sys.stderr)
+            return 1
     try:
         import onnxruntime  # noqa: F401
     except ImportError:
@@ -352,7 +466,7 @@ def _setup(args: argparse.Namespace) -> int:
 def run(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(list(argv) if argv is not None else None)
     _configure_logging(getattr(args, "verbose", False))
-    return {"build": _build, "serve": _serve, "desktop": _desktop, "setup": _setup}[args.command](args)
+    return {"build": _build, "serve": _serve, "desktop": _desktop, "eval": _eval, "setup": _setup}[args.command](args)
 
 
 def main() -> None:

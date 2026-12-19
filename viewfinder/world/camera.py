@@ -101,11 +101,15 @@ class Intrinsics:
         }
 
 
-def intrinsics_for(width: int, height: int, focal_35mm: float | None = None) -> Intrinsics:
+def intrinsics_for(
+    width: int, height: int, focal_35mm: float | None = None, focal_source: str | None = None
+) -> Intrinsics:
     """Square-pixel intrinsics for a photo of this size.
 
     Ordinary photos are pinhole, with FOV from the 35 mm-equivalent focal
-    length (EXIF, else a phone default). Images at least 2.8 times wider than
+    length (EXIF, or estimated from the image, else a phone default);
+    ``focal_source`` names where a given focal length came from (default
+    "exif"). Images at least 2.8 times wider than
     tall are panoramas: cylindrical, with a ~60° vertical field and a
     horizontal span set by the aspect ratio, capped at a full 360°. EXIF focal
     lengths are ignored for panoramas, because they describe the individual
@@ -118,7 +122,7 @@ def intrinsics_for(width: int, height: int, focal_35mm: float | None = None) -> 
             width=width, height=height, fx=focal, fy=focal,
             cx=width / 2.0, cy=height / 2.0, focal_source="panorama", projection="cylindrical",
         )
-    source = "exif" if focal_35mm else "default"
+    source = (focal_source or "exif") if focal_35mm else "default"
     focal_mm = focal_35mm or DEFAULT_FOCAL_35MM
     long_side = max(width, height)
     focal_px = long_side * focal_mm / _FILM_LONG_MM

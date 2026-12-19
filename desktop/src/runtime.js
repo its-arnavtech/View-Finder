@@ -6,7 +6,8 @@
  *   3. install PyTorch's CUDA build (Windows; PyPI's Windows wheels are
  *      CPU-only, and the engine runs on the NVIDIA GPU);
  *   4. install the engine's requirements;
- *   5. download the models (`view-finder world setup`, ~9 GB).
+ *   5. download the models and the FLUX panorama helper
+ *      (`view-finder world setup --flux`, ~25 GB).
  *
  * Each step streams its output to `log`. Nothing here runs on a checkout
  * that already has a .venv (paths.js finds that first).
@@ -113,11 +114,18 @@ async function setupRuntime({ paths, log, platform = process.platform, env = pro
     return runFn(python, ["-m", "pip", "install", ...requirementArgs], { log });
   });
 
-  await attempt("Downloading the models (~9 GB, once)", () =>
-    runFn(python, ["-m", "viewfinder.world.cli", "setup"], {
+  if (paths.requirementsNoDeps && paths.requirementsNoDeps.length) {
+    await attempt("Installing the field of view model's code (MoGe)", () => {
+      const requirementArgs = paths.requirementsNoDeps.flatMap((file) => ["-r", file]);
+      return runFn(python, ["-m", "pip", "install", "--no-deps", ...requirementArgs], { log });
+    });
+  }
+
+  await attempt("Downloading the models (~25 GB, once)", () =>
+    runFn(python, ["-m", "viewfinder.world.cli", "setup", "--flux"], {
       log,
       cwd: paths.engineDir,
-      env: { PYTHONPATH: paths.engineDir, PYTHONUNBUFFERED: "1" },
+      env: { PYTHONPATH: paths.engineDir, PYTHONUNBUFFERED: "1", VIEWFINDER_FLUX_LIBS: paths.fluxLibs },
     })
   );
   log("\nThe engine is set up.\n");

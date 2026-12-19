@@ -29,7 +29,7 @@ test("an unsupported Python is skipped", async () => {
   assert.strictEqual(await runtime.findBasePython({ platform: "linux", runFn }), null);
 });
 
-test("setup on Windows: venv, CUDA torch, requirements, then models", async () => {
+test("setup on Windows: venv, CUDA torch, requirements, MoGe without deps, then models and FLUX", async () => {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), "vf-runtime-"));
   const engineDir = path.join(__dirname, "..", "..");
   const paths = {
@@ -39,6 +39,8 @@ test("setup on Windows: venv, CUDA torch, requirements, then models", async () =
       path.join(engineDir, "viewfinder", "requirements.txt"),
       path.join(engineDir, "viewfinder", "requirements-world.txt"),
     ],
+    requirementsNoDeps: [path.join(engineDir, "viewfinder", "requirements-moge.txt")],
+    fluxLibs: path.join(userData, "runtime", "flux-libs"),
   };
   const calls = [];
   const runFn = async (command, args, options = {}) => {
@@ -53,8 +55,11 @@ test("setup on Windows: venv, CUDA torch, requirements, then models", async () =
   assert.match(calls[3].args.join(" "), /^-m pip install --index-url https:\/\/download\.pytorch\.org\/whl\/cu130 /);
   assert.ok(calls[3].args.some((a) => a.startsWith("torch==")));
   assert.deepStrictEqual(calls[4].args.filter((a) => a === "-r").length, 2);
-  assert.deepStrictEqual(calls[5].args, ["-m", "viewfinder.world.cli", "setup"]);
-  assert.strictEqual(calls[5].options.env.PYTHONPATH, engineDir);
+  assert.ok(calls[5].args.includes("--no-deps") && calls[5].args.some((a) => a.endsWith("requirements-moge.txt")));
+  assert.ok(fs.existsSync(paths.requirementsNoDeps[0]));
+  assert.deepStrictEqual(calls[6].args, ["-m", "viewfinder.world.cli", "setup", "--flux"]);
+  assert.strictEqual(calls[6].options.env.PYTHONPATH, engineDir);
+  assert.strictEqual(calls[6].options.env.VIEWFINDER_FLUX_LIBS, paths.fluxLibs);
   assert.match(logged.join(""), /The engine is set up/);
 });
 
@@ -81,6 +86,6 @@ test("a failed step is named in the error", async () => {
   };
   await assert.rejects(
     runtime.setupRuntime({ paths, log: () => {}, platform: "linux", env: {}, runFn }),
-    /^Error: Downloading the models \(~9 GB, once\) failed \(python exited with 1\)\. The log below has the details\.$/
+    /^Error: Downloading the models \(~25 GB, once\) failed \(python exited with 1\)\. The log below has the details\.$/
   );
 });

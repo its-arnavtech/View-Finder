@@ -306,3 +306,56 @@ def test_horizon_views_leave_the_upper_sky_to_the_tilted_views():
     unlimited = blend_view(np.zeros_like(panorama), np.zeros_like(known), known.copy(),
                            np.full((64, 64, 3), 200, np.uint8), np.zeros((64, 64), np.float32), view)
     assert elevation[unlimited].max() > HORIZON_TOP + 5
+
+
+def test_a_failed_flux_panorama_is_cached_as_the_sdxl_views_it_fell_back_to(small_canvas, tmp_path):
+    class Broken:
+        def generate(self, control, prompt, seed=1000):
+            raise RuntimeError("out of memory")
+
+    class WithFlux(FlatBackend):
+        flux = Broken()
+
+        def describe(self):
+            return {"generator": self.name, "panorama": "flux"}
+
+    camera = intrinsics_for(320, 240)
+    rgb = np.full((240, 320, 3), 128, np.uint8)
+    disparity = np.full((240, 320), 0.5, np.float32)
+    estimate = lambda image: np.ones(image.shape[:2], np.float32)  # noqa: E731
+    fell_back = surround.build_surround(rgb, camera, disparity, WithFlux(), estimate, cache_dir=tmp_path)
+    assert fell_back.backend == {"generator": "flat"}  # reported as what made it
+    plain = FlatBackend()
+    surround.build_surround(rgb, camera, disparity, plain, estimate, cache_dir=tmp_path)
+    assert not plain.prompts  # found under the SDXL views' key
+
+
+def test_flux_paints_outdoors_only_and_the_walking_spots_follow_it(small_canvas):
+    class Painter:
+        calls = 0
+
+        def generate(self, control, prompt, seed=1000):
+            Painter.calls += 1
+            out = control.copy()
+            out[np.all(control == (0, 255, 0), axis=-1)] = (90, 120, 140)
+            return out
+
+    class WithFlux(FlatBackend):
+        flux = Painter()
+
+        def describe(self):
+            return {"generator": self.name, "panorama": "flux"}
+
+    camera = intrinsics_for(320, 240)
+    rgb = np.full((240, 320, 3), 128, np.uint8)
+    disparity = np.full((240, 320), 0.5, np.float32)
+    estimate = lambda image: np.ones(image.shape[:2], np.float32)  # noqa: E731
+    canyon = Scene("a narrow slot canyon with a river", "nature", "on a sunny day", 0.9, region="Utah, United States")
+    built = surround.build_surround(rgb, camera, disparity, WithFlux(), estimate, classify=lambda image: canyon)
+    assert Painter.calls == 1 and built.backend["panorama"] == "flux"
+    assert "slot canyon" not in built.scene.prompt() and "Utah" in built.scene.prompt()
+    room = Scene("a corridor", "indoor", "lit by indoor lights", 0.9)
+    backend = WithFlux()
+    built = surround.build_surround(rgb, camera, disparity, backend, estimate, classify=lambda image: room)
+    assert Painter.calls == 1 and "panorama" not in built.backend  # the room is the SDXL views'
+    assert backend.prompts and built.scene == room

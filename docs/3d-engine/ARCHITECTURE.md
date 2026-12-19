@@ -443,6 +443,7 @@ view-finder world build PHOTO [--quality mobile|desktop|high] [--out DIR]
                               [--device auto|cpu|cuda]
 view-finder world serve [--host 127.0.0.1] [--port 8765] [--store DIR] [...]
 view-finder world desktop --store DIR [--gpu nvidia|any] [...]   # for the desktop app
+view-finder world eval [--tier core|full] [--only ID_OR_KIND ...] [--quality ...]   # evaluation report
 view-finder world setup         # one-time explicit download of the depth model
 ```
 
@@ -468,7 +469,10 @@ viewfinder/world/
   pipeline.py        orchestration, stage timings, progress callback
   server.py          HTTP API, job queue, store, token
   desktop.py         the desktop app's engine process: JSON lines on stdio
-  cli.py             build / serve / desktop / setup
+  fov.py             the photo's field of view from MoGe-2 when EXIF has no focal length
+  walkthrough.py     renders a world's walk (start point and walking spots), measures holes
+  evaluate.py        the evaluation set, measurements and report
+  cli.py             build / serve / desktop / eval / setup
   viewer/            index.html, viewer.css, glb.js, renderer.js, controls.js, app.js
 viewfinder/tests/test_world_*.py
 ```

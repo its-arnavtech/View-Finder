@@ -1,0 +1,23 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "world-engine-5000",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": ["-m", "viewfinder", "world", "serve", "--port", "5000", "--store", "local-data/worlds"],
+      "port": 5000
+    },
+    {
+      "name": "world-engine",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": ["-m", "viewfinder", "world", "serve", "--port", "8765", "--store", "local-data/worlds"],
+      "port": 8765
+    },
+    {
+      "name": "world-standalone-preview",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": ["-m", "http.server", "8766", "--bind", "127.0.0.1", "--directory", "local-data/world-preview"],
+      "port": 8766
+    }
+  ]
+}

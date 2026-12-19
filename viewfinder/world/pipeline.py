@@ -14,7 +14,7 @@ import numpy as np
 from PIL import Image
 
 from . import SCHEMA
-from .camera import intrinsics_for
+from .camera import PANORAMA_ASPECT, intrinsics_for
 from .depth import DepthEstimator, load_estimator
 from .environment import (
     environment_dome,
@@ -229,7 +229,14 @@ def build_world(
     if name:
         photo = replace(photo, name=name)
     height, width = photo.rgb.shape[:2]
-    intrinsics = intrinsics_for(width, height, photo.focal_35mm)
+    focal, focal_source = photo.focal_35mm, None
+    estimate_focal = getattr(estimator, "focal_35mm", None)
+    if focal is None and estimate_focal is not None and width / height < PANORAMA_ASPECT:
+        # No EXIF focal length (most photos from the web): estimate it from
+        # the image (fov.py) rather than assume a phone lens.
+        focal = estimate_focal(photo.rgb)
+        focal_source = "estimated" if focal else None
+    intrinsics = intrinsics_for(width, height, focal, focal_source)
     mark("ingest")
 
     # -- 2. depth --------------------------------------------------------

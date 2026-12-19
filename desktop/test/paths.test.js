@@ -20,6 +20,7 @@ test("an installed app uses its bundled engine and its own runtime", () => {
   const p = locate({ packaged: true, resourcesPath: "C:\\App\\resources", appDir: "x", userData: "C:\\Data", env: {}, platform: "win32" });
   assert.strictEqual(p.engineDir, path.join("C:\\App\\resources", "engine"));
   assert.deepStrictEqual(p.pythonCandidates, [path.join("C:\\Data", "runtime", "venv", "Scripts", "python.exe")]);
+  assert.strictEqual(p.fluxLibs, path.join("C:\\Data", "runtime", "flux-libs")); // beside its runtime
 });
 
 test("VIEWFINDER_PYTHON comes first", () => {

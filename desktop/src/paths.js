@@ -29,7 +29,13 @@ function locate({ packaged, resourcesPath, appDir, userData, env = process.env, 
       path.join(engineDir, "viewfinder", "requirements.txt"),
       path.join(engineDir, "viewfinder", "requirements-world.txt"),
     ],
+    // Installed with --no-deps: MoGe's own dependency list pulls in Gradio
+    // and a CUDA extension inference does not use (requirements-moge.txt).
+    requirementsNoDeps: [path.join(engineDir, "viewfinder", "requirements-moge.txt")],
     runtimeVenv,
+    // The FLUX panorama helper's own libraries (viewfinder/world/flux.py),
+    // beside the runtime the app set up.
+    fluxLibs: path.join(userData, "runtime", "flux-libs"),
     pythonCandidates: candidates,
     store: path.join(userData, "worlds"),
     uploads: path.join(userData, "uploads"),

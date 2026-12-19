@@ -427,6 +427,8 @@ SOURCE             Local image/video path or public Instagram/TikTok URL
 --gallery-mode M   augment (default) | replace, for --gallery
 --crop-screen M    auto (default) | off. Crop to a detected display/framed
                    picture; auto acts only on a confident detection
+--crop-person M    off (default) | auto. Crop to the scenery beside a posing
+                   person. Off by default: measured null on the benchmark
 --verbose, -v      Debug logging for pipeline stages
 --quiet, -q        Print only the machine-readable prediction on stdout
 ```
@@ -494,6 +496,120 @@ Two limits worth knowing: this applies to still images, not video frames, and
 cropping fixes the *input* — the scene still has to be something the model or
 the gallery actually knows. Compose it with `--remove-text` to also inpaint
 overlay text left inside the cropped region.
+
+### People in the photo (`--crop-person`)
+
+A travel photo of someone standing in front of a place is two subjects, and
+CLIP embeds both. The person contributes clothing, pose and portrait semantics
+that carry no geographic signal, and they dilute the scenery cues the location
+encoder needs.
+
+Measured on a photo of Castle Hill Light, Newport RI (ground truth
+`41.46205, -71.36283`, from this repository's own `local-data/geonames`):
+
+| what reached the model | prediction | error |
+|---|---|---|
+| full frame, subject centre-left | Onset, MA | 65.9 km |
+| subject + lighthouse, *lighthouse at identical scale* | Carver, MA | 70.2 km |
+| **lighthouse + bay only, subject cropped away** | **Newport, RI** | **4.8 km** |
+| subject + tree + snow, lighthouse excluded | Stonington, ME | 359.7 km |
+
+Rows 2 and 3 are the controlled pair — the lighthouse occupies the same pixels
+at the same scale in both — so the 65 km swing is the subject's presence and not
+framing or zoom. Row 4 confirms the other half of that frame carries no usable
+signal alone.
+
+That single photo is not evidence on its own, because GeoCLIP is unstable here.
+Re-running the same two conditions across 24 randomly jittered crops (0–8 px per
+edge):
+
+| | median error | within 25 km | within 50 km |
+|---|---|---|---|
+| subject present | 80.0 km | 0/24 | 0/24 |
+| subject cropped away | **4.8 km** | **20/24** | **20/24** |
+
+Note the model's own score does not know the difference: mean top similarity was
+0.0270 with the subject present and 0.0248 without, i.e. marginally *higher* on
+the wrong answers. Do not read `top_similarity` as a correctness signal here.
+
+**Never conclude anything here from a single run.** On this image GeoCLIP is
+chaotic at pixel scale — moving the crop's left edge by six pixels, or shaving
+one pixel off the top, flips the answer between three gallery points:
+
+| crop | prediction | error | similarity |
+|---|---|---|---|
+| `(800, 0, 2000, 1500)` | Newport, RI | 4.8 km | 0.0256 |
+| `(806, 0, 2000, 1500)` | (MA coast) | 50.7 km | 0.0250 |
+| `(806, 1, 2000, 1500)` | Newport, RI | 4.8 km | 0.0232 |
+| `(807, 0, 2000, 1500)` | (MA coast) | 50.7 km | 0.0242 |
+
+So the crop shifts the *distribution* of answers toward the truth without making
+any individual answer reliable, and the detector's own box is one draw from that
+lottery like any other. This is a property of the model at these similarity
+magnitudes (~0.025), not of the crop, and it is the strongest argument in this
+repository that the remaining error is a training-data problem rather than a
+preprocessing one.
+
+**The gates.** Cropping discards part of a real photograph, so this follows the
+same contract as `--crop-screen`: every gate in `viewfinder/person_crop.py` must
+pass or the image is returned untouched with a recorded reason. Unlike the
+screen crop, though, passing every gate is *not* sufficient reason to run this
+automatically — see the benchmark result below. A detection must
+clear 0.85 confidence; the subject must cover between 4% and 55% of the frame
+(below that they are a bystander, above it the photo *is* the portrait); the kept
+region must retain at least 35% of the frame and a sane aspect ratio. That
+retained-area gate is what does most of the work — **a subject standing dead
+centre leaves no cut that is still a scene, and correctly yields no crop.**
+
+The cut is a plain axis-aligned rectangle rather than an inpaint or a splice.
+Splicing the two sides of the frame together around the subject was measured and
+was *worse than doing nothing* — the composite scored 115.8 km against the full
+frame's 65.9 km, because the seam is a hard discontinuity CLIP reads as content.
+
+**Why this is off by default: it does not generalize.** The single-photo result
+above is real and survives jitter, and it is still not evidence that the stage
+helps in general. Scored against ground truth on every image in
+`benchmark-data/manifest.csv` (14,002 images, of which 52 trigger the gate):
+
+| | before | after |
+|---|---|---|
+| median error | 886.4 km | 814.6 km |
+| mean error | 2284.7 km | **3225.7 km** |
+| acc @ 25 km | 0.038 | **0.000** |
+| acc @ 200 km | 0.154 | 0.135 |
+| acc @ 750 km | 0.462 | 0.442 |
+
+22 closer / 25 farther / 5 unchanged, sign-test **z = −0.44**: a null, with the
+point estimate negative on every accuracy threshold. The median improves only
+because a few very large errors got smaller; the mean, which those same moves
+should have dragged down, went *up* by 941 km. Two images went from 1.1 km —
+essentially exact — to 6146.7 km. That is where `acc@25km → 0.000` comes from.
+
+No threshold rescues it. Raising `MIN_SUBJECT_FRACTION` makes it monotonically
+worse (z = −0.35 at 0.08, −1.21 at 0.16, −1.63 at 0.30), and raising
+`MIN_RETAINED_FRACTION` leaves it flat. The one positive bucket
+(subject 0.10–0.20, z = +1.07, n = 14) is one of four buckets inspected and is
+not significant.
+
+The reason is visible in what the gate cannot distinguish: **a person posing in
+front of a place is not the same as a person standing in a street scene.** The
+first occludes scenery that the crop recovers; the second *is* part of the
+scenery, and cropping throws away half the evidence. Both look identical to a
+box detector. Until that distinction is measurable, this belongs on individual
+posed photographs, not on a corpus.
+
+Note also how differently the gate fires on different distributions: 13.25%
+(53/400) on the Flickr-style travel photos in `images/`, but 0.4% (52/14,002)
+on the benchmark manifest, which is dominated by street-level imagery. If you
+change any threshold, re-run both — the fire rate alone cannot tell you whether
+a crop helped, and the two corpora will not agree.
+
+As with the screen crop this applies to still images, not video frames, and it is
+reported rather than silent:
+
+```text
+  Preprocessing cropped away 1 detected person covering 14% of the photo, keeping 60% of the scenery
+```
 
 ### Progress and the result summary
 
