@@ -159,6 +159,84 @@ Its value is **location diversity**: 16,222 distinct locations at ≥100 m
 spacing (74.2% retention from 21,849 images), against 184–730 for every previous
 run.
 
+## Training-source expansion survey (2026-09-02)
+
+Run against the four criteria this project has learned to apply, in the order
+that actually kills candidates:
+
+1. **Per-image camera coordinates**, not per-subject centroids. This is what
+   separated OSV-5M's significant external transfer (z=+6.43) from the Commons
+   set's null (z=+1.74).
+2. **No NonCommercial, no NoDerivatives**, since a checkpoint is a derivative
+   and gets distributed.
+3. **Ungated**, or gated only behind a one-time owner action.
+4. **Location diversity and geographic balance** — retention at ≥100 m spacing,
+   and maximum single-country share.
+
+### The cheapest available gain is data already licensed and indexed
+
+**91 of OSV-5M's 98 training shards are unused.** Checkpoints exist for
+`osv5m01`–`osv5m07`, i.e. ~350,000 of 5.1M images (~7%). This is the only source
+that has ever moved the independent benchmark significantly, chaining is
+already implemented (`--init-checkpoint`), and `osv5m_index.py` has streamed the
+whole coordinate parquet once, so each further shard costs a 2.35 GB download
+and no metadata transfer. Measured yield is roughly **-40 to -50 km per chained
+shard**, noisy. Before adopting anything new below, this is the higher-expected-
+value spend.
+
+### New candidates that pass
+
+| Source | Scale | Licence | Coords | Gating | Verdict |
+|---|---|---|---|---|---|
+| **Geograph Britain & Ireland** | 8.2M photos, >98% of GB grid squares | CC BY-SA 2.0 | **Per-image camera grid reference** — the project's whole premise is photographing *from* each 1 km square | API key (free); full archive by BitTorrent | **Adopt as a density shard** |
+| **KartaView** | Crowdsourced street-level, global | CC BY-SA | Per-image GPS in upload metadata | Registration for the full set; **no batch download** | **Adopt only if a tile-pull adapter is built** |
+| **Mapillary direct** | Larger than OSV-5M's 5.1M sample | CC BY-SA | Per-image GPS | API key; already built | **Extends OSV-5M past its sample** |
+| **iNaturalist Open Data** | ~200M photos, monthly S3 snapshot | Per-photo CC0/CC-BY/CC-BY-SA (recorded per row, filterable) | Per-observation | **None** — `s3://inaturalist-open-data` reads with `--no-sign-request` | **Adopt with a hard geoprivacy filter** |
+
+Notes that matter for each:
+
+- **Geograph** is Britain and Ireland only, so it cannot improve geographic
+  balance — max-country share is the metric that separated OSV-5M (25.2% US)
+  from `commons01` (67% Americas). Use it to test whether *regional density*
+  buys anything the global shards do not, not as a balance shard.
+- **KartaView** was already listed below as a future gallery source; this
+  survey adds that its licence is CC BY-SA and its coordinates are per-image, so
+  it clears criteria 1–3. The blocker is purely mechanical: no bulk export, so
+  it needs the same tiled pull the gallery-pipeline already does for Mapillary.
+  Reuse `tiling_config_finetune_breadth.yaml`'s spread ordering.
+- **iNaturalist** is the only entry here in a different visual domain — biome,
+  vegetation and terrain rather than roads and storefronts — which is why it is
+  worth having despite the obvious objection that a macro shot of a beetle has
+  no geography in it. Two filters are mandatory, not optional:
+  **drop every observation whose `geoprivacy` is obscured** (public coordinates
+  are moved to a random point in a ~22×22 km box, and threatened taxa are
+  obscured automatically), and **cap `public_positional_accuracy`**, since
+  obscuring inflates it to the diagonal of a 0.2° cell. Without those two the
+  set carries ~20 km of injected label noise. A subject-area filter is also
+  needed to drop close-up macro shots that contain no scene.
+
+### Candidates that fail, and why
+
+| Source | Fails on | Detail |
+|---|---|---|
+| **MP-16 / MP16-Pro** (4.7M) | Criteria 2 and 3 | Hugging Face repo is gated, and the card states the data should be used "solely for academic research purposes". That restriction blocks distributing a checkpoint trained on it, which is the same wall YFCC100M hits |
+| **YFCC100M** (48.4M geotagged) | Criterion 3 only | Licence is fine after per-item filtering (CC-BY 17.2M + CC-BY-SA 9.4M usable). Still the largest prize available, still blocked behind an AWS/Webscope account — an owner action, not an automatable one |
+| **SF-XL** (41.2M crops) | Criterion 2, pending check | Derived from Google Street View panoramas; the underlying imagery is not openly licensed for redistribution. Do not ingest without reading the terms |
+| **Google Landmarks v2** (5M) | Criterion 1 | Re-confirmed: no lat/lon in any released metadata file. Unchanged from 2026-08-08 |
+| **GSV-Cities** | Criterion 2 | CC BY-NC-ND 4.0. Both NC and ND |
+| **MSLS** (1.6M) | Criterion 2, unresolved | Unchanged from 2026-08-08 — edition terms still not readable from any primary page |
+
+### One thing worth fixing in a source already held
+
+The Commons landmark set fails criterion 1 because `camera_lat/lon` was
+populated from the landmark's position. Wikidata property **P1259, "coordinates
+of the point of view"**, is the genuine camera location and is distinct from
+P625. Where it is present, re-extracting it would convert existing rows from
+per-landmark to per-camera without re-downloading a single image. Coverage is
+partial — it is populated largely by bot uploads (Wiki Loves Monuments in
+Sweden, Israel, Poland) and by Geograph imports — so measure the hit rate over
+the 21,852 `ready` rows before planning around it.
+
 ## Evaluated but not automatically ingested
 
 - **KartaView** provides open street imagery and geographic API queries

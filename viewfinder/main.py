@@ -275,6 +275,20 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--crop-person",
+        choices=("auto", "off"),
+        default="off",
+        help=(
+            "crop to the scenery beside a posing person before predicting. OFF by "
+            "default: it works on the case it was built for -- a posed travel photo, "
+            "where a subject covering a tenth of the frame cost 65 km and cropping "
+            "recovered it to 4.8 km -- but measured null on 52 independent benchmark "
+            "images (22 closer / 25 farther, z=-0.44) and pushed acc@25km to zero, "
+            "because a person standing *in* a street scene is not the same as one "
+            "posing in front of it. Turn it on for posed photographs, not in bulk"
+        ),
+    )
+    parser.add_argument(
         "--remove-text",
         action="store_true",
         help=(
@@ -678,6 +692,7 @@ def _process_image(
     spec: PredictorSpec,
     remove_text_enabled: bool = False,
     crop_screen: str = "auto",
+    crop_person: str = "off",
 ) -> dict[str, Any]:
     """Run image prediction, multi-hypothesis clustering, and place lookup."""
     load_image = _stage(
@@ -715,6 +730,27 @@ def _process_image(
             image = crop_result.image
         else:
             logger.debug("screen crop: no crop applied (%s)", crop_result.reason)
+
+    # Person removal runs after the screen crop: on a photo of a display it is
+    # the people *in the displayed scene* that matter, and the screen crop has
+    # already discarded whoever was standing in the room.
+    person_crop_info: dict[str, Any] | None = None
+    if crop_person != "off":
+        detect_and_crop_person = _stage(
+            "Loading person-detection support",
+            lambda: _import_attr("person_crop", "detect_and_crop"),
+            hint="Person detection needs torchvision; reinstall viewfinder/requirements.txt.",
+        )
+        person_result = _stage(
+            "Checking whether someone is posing in the photo",
+            lambda: detect_and_crop_person(image),
+            hint="Pass --crop-person off to skip this check.",
+        )
+        person_crop_info = person_result.as_dict()
+        if person_result.cropped:
+            image = person_result.image
+        else:
+            logger.debug("person crop: no crop applied (%s)", person_result.reason)
 
     text_removal_info: dict[str, Any] | None = None
     if remove_text_enabled:
@@ -784,6 +820,8 @@ def _process_image(
     }
     if screen_crop_info is not None:
         output["processing"]["screen_crop"] = screen_crop_info
+    if person_crop_info is not None:
+        output["processing"]["person_crop"] = person_crop_info
     if text_removal_info is not None:
         output["processing"]["text_removal"] = text_removal_info
     _attach_model_provenance(output, geolocator)
@@ -1025,13 +1063,27 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
 
     # An automatic crop changes what was actually analysed, so it is always
     # reported rather than left to the JSON.
-    screen_crop = (result.get("processing") or {}).get("screen_crop") or {}
+    processing = result.get("processing") or {}
+    notes = []
+    screen_crop = processing.get("screen_crop") or {}
     if screen_crop.get("cropped"):
-        summary["crop_note"] = (
+        notes.append(
             "cropped to a detected screen covering "
             f"{screen_crop['area_fraction'] * 100:.0f}% of the photo "
             "(pass --crop-screen off to disable)"
         )
+    person_crop = processing.get("person_crop") or {}
+    if person_crop.get("cropped"):
+        subjects = person_crop.get("person_count", 1)
+        notes.append(
+            f"cropped away {subjects} detected "
+            f"{'person' if subjects == 1 else 'people'} covering "
+            f"{person_crop['subject_fraction'] * 100:.0f}% of the photo, keeping "
+            f"{person_crop['retained_fraction'] * 100:.0f}% of the scenery "
+            "(pass --crop-person off to disable)"
+        )
+    if notes:
+        summary["crop_note"] = "; ".join(notes)
 
     if mode == "comparison":
         for key, block in result["results"].items():
@@ -1394,6 +1446,7 @@ def _execute(
                 spec,
                 remove_text_enabled=args.remove_text,
                 crop_screen=args.crop_screen,
+                crop_person=args.crop_person,
             )
         else:
             outputs[spec.key] = _process_video(
